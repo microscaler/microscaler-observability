@@ -158,8 +158,8 @@ fn archive_every(v: Option<&str>) -> u64 {
 }
 
 /// Whether the `seen`-th profile of a type (1 for the first) goes to the archive, keeping every `every`th.
-fn archive_this(seen: u64, every: u64) -> bool {
-    every <= 1 || seen % every == 1
+const fn archive_this(seen: u64, every: u64) -> bool {
+    every <= 1 || matches!(seen.checked_rem(every), Some(1))
 }
 
 /// What `CreateProfile` / an error answered with.
@@ -315,7 +315,7 @@ impl Agent {
         };
         let seen = {
             let n = self.archive_seen.entry(kind.to_string()).or_insert(0);
-            *n += 1;
+            *n = n.saturating_add(1);
             *n
         };
         if !archive_this(seen, self.archive_every) {

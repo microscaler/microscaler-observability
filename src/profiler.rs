@@ -34,7 +34,9 @@
 //! `profiles/<target>/<TYPE>/<YYYY-MM-DD>/<start, RFC 3339 UTC>_<version>_<pod>.pb.gz` (the gzipped pprof, as uploaded;
 //! pod is `HOSTNAME`), with target, type, version, pod and duration as object metadata. Best effort: one try with a
 //! 10 s timeout, never overwriting an object; a failure is logged at `warn` and counted ([`archive_counts`]), and
-//! never delays or fails the profile.
+//! never delays or fails the profile. `PROFILER_ARCHIVE_EVERY=N` (default 1) keeps only the first profile of each type
+//! and every Nth after it: the archive costs a Cloud Storage write per profile, and N = 6 keeps one CPU and one heap
+//! profile per pod roughly every 6 minutes instead of every minute.
 
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -59,6 +61,8 @@ const MIN_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(3_600);
 /// Optional: a Cloud Storage bucket the agent also writes every profile to (see the module docs).
 const ENV_ARCHIVE_BUCKET: &str = "PROFILER_ARCHIVE_BUCKET";
+/// Archive only every Nth profile of each type (default 1: every profile).
+const ENV_ARCHIVE_EVERY: &str = "PROFILER_ARCHIVE_EVERY";
 const STORAGE_UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/b";
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -112,6 +116,8 @@ pub fn start(service: &str, version: Option<&str>) -> Option<ProfilerHandle> {
             .ok()
             .filter(|h| !h.trim().is_empty())
             .unwrap_or_else(|| "unknown".into()),
+        archive_every: archive_every(std::env::var(ENV_ARCHIVE_EVERY).ok().as_deref()),
+        archive_seen: std::collections::HashMap::new(),
     };
     match thread::Builder::new()
         .name("obs-profiler".into())
@@ -138,6 +144,22 @@ struct Agent {
     archive: Option<String>,
     /// `HOSTNAME`: the pod, in archive object names.
     pod: String,
+    /// `PROFILER_ARCHIVE_EVERY`: archive the first profile of each type and every Nth after it.
+    archive_every: u64,
+    /// profiles of each type collected so far, for `archive_every`
+    archive_seen: std::collections::HashMap<String, u64>,
+}
+
+/// `PROFILER_ARCHIVE_EVERY` as a count: a positive whole number, else 1 (every profile).
+fn archive_every(v: Option<&str>) -> u64 {
+    v.and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(1)
+}
+
+/// Whether the `seen`-th profile of a type (1 for the first) goes to the archive, keeping every `every`th.
+fn archive_this(seen: u64, every: u64) -> bool {
+    every <= 1 || seen % every == 1
 }
 
 /// What `CreateProfile` / an error answered with.
@@ -291,6 +313,14 @@ impl Agent {
         let Some(bucket) = self.archive.clone() else {
             return;
         };
+        let seen = {
+            let n = self.archive_seen.entry(kind.to_string()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        if !archive_this(seen, self.archive_every) {
+            return;
+        }
         let micros = started
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX));
@@ -722,5 +752,16 @@ mod tests {
     fn off_unless_asked() {
         // the variable is not set in tests
         assert!(start("svc", None).is_none() || enabled_from_env());
+    }
+
+    #[test]
+    fn archive_every_keeps_the_first_and_every_nth() {
+        assert_eq!(super::archive_every(None), 1);
+        assert_eq!(super::archive_every(Some("6")), 6);
+        assert_eq!(super::archive_every(Some(" 0 ")), 1);
+        assert_eq!(super::archive_every(Some("x")), 1);
+        let kept: Vec<u64> = (1..=13).filter(|n| super::archive_this(*n, 6)).collect();
+        assert_eq!(kept, vec![1, 7, 13]);
+        assert!((1..=5).all(|n| super::archive_this(n, 1)));
     }
 }

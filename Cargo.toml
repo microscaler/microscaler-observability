@@ -62,7 +62,7 @@ base64 = { version = "0.23", optional = true }
 flate2 = { version = "1", optional = true }
 # Heap profiles from jemalloc's own sampling (needs the service's allocator to be tikv-jemallocator 0.7 with
 # "profiling", and _RJEM_MALLOC_CONF=prof:true,... at run time); symbolized in-process.
-jemalloc_pprof = { version = "0.9", features = ["symbolize"], optional = true }
+jemalloc_pprof = { version = "0.10", features = ["symbolize"], optional = true }
 # jemalloc_pprof reads "opt.prof", which exists only in a jemalloc built with profiling (and unwraps the read):
 # require it here, so the one jemalloc-sys in a consumer's graph always has it.
 tikv-jemalloc-sys = { version = "0.7", features = ["profiling"], optional = true }
